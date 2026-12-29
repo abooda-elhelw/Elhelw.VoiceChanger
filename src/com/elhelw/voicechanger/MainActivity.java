@@ -2,28 +2,25 @@ package com.elhelw.voicechanger;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.ContentValues;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
-import android.media.AudioFormat;
-import android.media.AudioRecord;
 import android.media.MediaPlayer;
-import android.media.MediaRecorder;
-import android.media.MediaScannerConnection;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.MediaStore;
+import android.os.Vibrator;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.view.Window;
 import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -31,168 +28,279 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.OutputStream;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements CaptureService.Sink {
 
-    private static final String[] NAMES = {
+    static final String[] NAMES = {
             "طبيعي", "بنت", "طفل", "راجل تخين", "وحش", "روبوت",
             "مكالمة", "راديو", "صدى", "كهف", "همس", "فضائي"
     };
 
-    private static final int BG = 0xFF0E0E12;
-    private static final int CARD = 0xFF1B1B23;
-    private static final int ACCENT = 0xFFFF6B2C;
-    private static final int TEXT = 0xFFF2F2F5;
-    private static final int MUTED = 0xFF9A9AA8;
-    private static final int CHIP = 0xFF26262F;
-    private static final int CHIP_ON = 0xFFFF6B2C;
-    private static final int REC_RED = 0xFFD93A3A;
+    private static final int REQ_MIC = 7;
+    private static final int REQ_PROJ = 9;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
 
-    private TextView timer;
-    private TextView status;
-    private Button recordBtn;
+    private TextView timeLbl;
+    private TextView statusLbl;
+    private TextView srcHint;
+    private TextView destHint;
+    private TextView strengthVal;
+    private RecordButton recBtn;
     private LinearLayout panel;
-    private Button[] chips;
-    private Button playBtn;
-    private Button saveBtn;
+    private TextView[] chips;
+    private WaveformView wave;
     private SeekBar strengthBar;
+    private TextView playBtn;
+    private TextView origBtn;
+    private TextView saveBtn;
+    private TextView shareBtn;
+    private TextView srcMic;
+    private TextView srcInt;
 
-    private AudioRecord rec;
-    private Thread recThread;
-    private volatile boolean isRec = false;
-    private volatile int shownSec = -1;
-
+    private final MicRecorder mic = new MicRecorder();
     private short[] pcm;
-    private short[] lastPreview;
-    private int selected = 0;
+    private short[] preview;
+    private int selected = 1;
+    private int source = Prefs.SRC_MIC;
     private double strength = 1.0;
     private MediaPlayer player;
-    private int gen = 0;
+    private boolean internalRecording;
+    private Runnable ticker;
+    private Runnable playTicker;
+    private Uri lastSaved;
+    private int gen;
+
+    // ---------------- lifecycle ----------------
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Ui.BG = Prefs.amoled(this) ? 0xFF000000 : 0xFF08070B;
+        source = Prefs.source(this);
+        selected = Prefs.effect(this);
+        strength = Prefs.strengthValue(this);
+        CaptureService.sink = this;
         setContentView(buildUi());
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 11);
+        }
+        paintSource();
+        paintChips();
+        strengthBar.setProgress(Prefs.strength(this));
     }
 
-    // ---------------- UI ----------------
+    @Override
+    protected void onResume() {
+        super.onResume();
+        source = Prefs.source(this);
+        strength = Prefs.strengthValue(this);
+        paintSource();
+        destHint.setText("الحفظ في: " + Prefs.destLabel(this));
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (mic.isRecording()) {
+            stopRecording();
+        }
+        stopPlayer();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        CaptureService.sink = null;
+        stopPlayer();
+        ex.shutdownNow();
+    }
+
+    // ---------------- ui ----------------
 
     private int dp(int v) {
         return Math.round(getResources().getDisplayMetrics().density * v);
     }
 
-    private GradientDrawable bg(int color, int radius, int strokeW, int strokeColor) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(radius);
-        if (strokeW > 0) d.setStroke(strokeW, strokeColor);
-        return d;
-    }
-
-    private TextView label(String text, int size, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(size);
-        t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    private TextView pill(String text, int bg, int fg, int strokeW, int strokeColor, float sp) {
+        TextView t = Ui.text(this, text, sp, fg, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Ui.outline(bg, dp(14), strokeW, strokeColor));
+        t.setPadding(dp(16), dp(10), dp(16), dp(10));
+        Ui.ripple(t);
         return t;
-    }
-
-    private Button button(String text, int color, int textColor, int heightDp) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextSize(16);
-        b.setTextColor(textColor);
-        b.setBackground(bg(color, dp(14), 0, 0));
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(10), 0, dp(10), 0);
-        if (heightDp > 0) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(heightDp));
-            b.setLayoutParams(lp);
-        }
-        return b;
     }
 
     private View buildUi() {
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        sv.setBackgroundColor(Ui.BG);
         sv.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(26), dp(18), dp(26));
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        root.setPadding(dp(20), dp(26), dp(20), dp(30));
         sv.addView(root, new ViewGroup.LayoutParams(-1, -2));
 
-        TextView title = label("غيّر صوتك", 28, ACCENT, true);
-        root.addView(title);
+        // header
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView sub = label("سجّل صوتك، اختار التغيير، اسمع النتيجة، وبعدين احفظ وشارك", 14, MUTED, false);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-        slp.topMargin = dp(6);
-        root.addView(sub, slp);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2);
+        tlp.weight = 1f;
+        head.addView(titles, tlp);
 
-        timer = label("0:00", 44, TEXT, true);
-        timer.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
-        tlp.topMargin = dp(22);
-        root.addView(timer, tlp);
+        View bar = new View(this);
+        bar.setBackground(Ui.fill(Ui.LIME, dp(2)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(34), dp(4));
+        blp.bottomMargin = dp(12);
+        titles.addView(bar, blp);
 
-        recordBtn = button("ابدأ التسجيل", ACCENT, 0xFF141414, 62);
-        recordBtn.setTextSize(19);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, dp(62));
-        rlp.topMargin = dp(14);
-        recordBtn.setLayoutParams(rlp);
-        recordBtn.setOnClickListener(new View.OnClickListener() {
+        TextView brand = Ui.text(this, "ELHELW", 11, Ui.LIME, true);
+        brand.setLetterSpacing(0.28f);
+        titles.addView(brand);
+
+        TextView title = Ui.text(this, "غيّر صوتك", 30, Ui.TEXT, true);
+        LinearLayout.LayoutParams titlp = new LinearLayout.LayoutParams(-1, -2);
+        titlp.topMargin = dp(4);
+        titles.addView(title, titlp);
+
+        TextView settingsBtn = pill("إعدادات", Ui.SURFACE2, Ui.TEXT, dp(1), Ui.BORDER, 13);
+        settingsBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (isRec) stopRecording();
-                else askPermissionAndRecord();
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
         });
-        root.addView(recordBtn);
+        head.addView(settingsBtn);
 
-        status = label("", 14, MUTED, false);
-        status.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
-        stlp.topMargin = dp(10);
-        root.addView(status, stlp);
+        TextView sub = Ui.text(this, "سجّل من المايك أو من صوت الجهاز، اختار الصوت، اسمع، وبعدين احفظ",
+                13, Ui.DIM, false);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(10);
+        root.addView(sub, slp);
 
+        // source card
+        LinearLayout srcCard = new LinearLayout(this);
+        srcCard.setOrientation(LinearLayout.VERTICAL);
+        srcCard.setBackground(Ui.outline(Ui.SURFACE, dp(20), dp(1), Ui.BORDER));
+        srcCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(-1, -2);
+        sclp.topMargin = dp(20);
+        root.addView(srcCard, sclp);
+
+        srcCard.addView(Ui.text(this, "مصدر التسجيل", 13, Ui.DIM, true));
+
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(Ui.fill(Ui.SURFACE2, dp(16)));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams seglp = new LinearLayout.LayoutParams(-1, -2);
+        seglp.topMargin = dp(10);
+        srcCard.addView(seg, seglp);
+
+        srcMic = Ui.text(this, "المايك", 15, Ui.DIM, true);
+        srcInt = Ui.text(this, "صوت الجهاز", 15, Ui.DIM, true);
+        for (TextView t : new TextView[]{srcMic, srcInt}) {
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(11), 0, dp(11));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2);
+            lp.weight = 1f;
+            seg.addView(t, lp);
+        }
+        srcMic.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (isRecording()) return;
+                source = Prefs.SRC_MIC;
+                Prefs.setSource(MainActivity.this, source);
+                paintSource();
+            }
+        });
+        srcInt.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (isRecording()) return;
+                source = Prefs.SRC_INTERNAL;
+                Prefs.setSource(MainActivity.this, source);
+                paintSource();
+            }
+        });
+
+        srcHint = Ui.text(this, "", 12, Ui.FAINT, false);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1, -2);
+        hl.topMargin = dp(10);
+        srcCard.addView(srcHint, hl);
+
+        // record area
+        LinearLayout recBox = new LinearLayout(this);
+        recBox.setOrientation(LinearLayout.VERTICAL);
+        recBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(-1, -2);
+        rblp.topMargin = dp(26);
+        root.addView(recBox, rblp);
+
+        recBtn = new RecordButton(this);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(184), dp(184));
+        recBox.addView(recBtn, rlp);
+        recBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                onRecord();
+            }
+        });
+
+        timeLbl = Ui.text(this, "0:00", 34, Ui.TEXT, true);
+        timeLbl.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
+        tl.topMargin = dp(16);
+        recBox.addView(timeLbl, tl);
+
+        statusLbl = Ui.text(this, "دوس الزرار وابدأ الكلام", 13, Ui.DIM, false);
+        statusLbl.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(-1, -2);
+        stl.topMargin = dp(6);
+        recBox.addView(statusLbl, stl);
+
+        // results panel
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(bg(CARD, dp(18), 0, 0));
-        panel.setPadding(dp(14), dp(16), dp(14), dp(16));
+        panel.setBackground(Ui.outline(Ui.SURFACE, dp(22), dp(1), Ui.BORDER));
+        panel.setPadding(dp(16), dp(18), dp(16), dp(18));
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
-        plp.topMargin = dp(18);
-        panel.setLayoutParams(plp);
+        plp.topMargin = dp(24);
         panel.setVisibility(View.GONE);
-        root.addView(panel);
+        root.addView(panel, plp);
 
-        panel.addView(label("اختار الصوت", 17, TEXT, true));
+        wave = new WaveformView(this);
+        panel.addView(wave, new LinearLayout.LayoutParams(-1, dp(72)));
+
+        TextView pick = Ui.text(this, "اختار الصوت", 15, Ui.TEXT, true);
+        LinearLayout.LayoutParams pklp = new LinearLayout.LayoutParams(-1, -2);
+        pklp.topMargin = dp(20);
+        panel.addView(pick, pklp);
 
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(3);
+        grid.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, -2);
         glp.topMargin = dp(10);
         panel.addView(grid, glp);
 
-        chips = new Button[NAMES.length];
+        chips = new TextView[NAMES.length];
         for (int i = 0; i < NAMES.length; i++) {
             final int idx = i;
-            Button c = button(NAMES[i], CHIP, TEXT, 46);
-            c.setTextSize(14);
+            TextView c = Ui.text(this, NAMES[i], 13, Ui.TEXT, false);
+            c.setGravity(Gravity.CENTER);
             GridLayout.LayoutParams gp = new GridLayout.LayoutParams();
             gp.width = 0;
-            gp.height = dp(46);
+            gp.height = dp(52);
             gp.columnSpec = GridLayout.spec(i % 3, 1f);
             gp.rowSpec = GridLayout.spec(i / 3);
             gp.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -206,22 +314,48 @@ public class MainActivity extends Activity {
             grid.addView(c);
         }
 
-        TextView sh = label("شدة التغيير", 15, TEXT, true);
+        LinearLayout strengthHead = new LinearLayout(this);
+        strengthHead.setOrientation(LinearLayout.HORIZONTAL);
+        strengthHead.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(-1, -2);
-        shlp.topMargin = dp(16);
-        panel.addView(sh, shlp);
+        shlp.topMargin = dp(20);
+        panel.addView(strengthHead, shlp);
+
+        TextView sh = Ui.text(this, "شدة التغيير", 14, Ui.TEXT, true);
+        LinearLayout.LayoutParams shw = new LinearLayout.LayoutParams(0, -2);
+        shw.weight = 1f;
+        strengthHead.addView(sh, shw);
+
+        strengthVal = Ui.text(this, "", 13, Ui.LIME, true);
+        strengthHead.addView(strengthVal);
 
         strengthBar = new SeekBar(this);
         strengthBar.setMax(10);
-        strengthBar.setProgress(5);
+        strengthBar.setSplitTrack(false);
+        GradientDrawable trackBg = Ui.fill(Ui.SURFACE2, dp(4));
+        GradientDrawable trackFg = Ui.fill(Ui.LIME, dp(4));
+        android.graphics.drawable.ClipDrawable clip = new android.graphics.drawable.ClipDrawable(
+                trackFg, Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL);
+        android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{trackBg, clip});
+        layers.setLayerInset(1, dp(1), dp(1), dp(1), dp(1));
+        strengthBar.setProgressDrawable(layers);
+        GradientDrawable thumb = Ui.fill(Ui.LIME, dp(9));
+        thumb.setSize(dp(18), dp(18));
+        strengthBar.setThumb(thumb);
+        strengthBar.setThumbOffset(dp(4));
+        strengthBar.setPadding(dp(2), dp(8), dp(2), dp(8));
         strengthBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 strength = 0.5 + p * 0.1;
+                strengthVal.setText(pct());
             }
 
-            public void onStartTrackingTouch(SeekBar sb) {}
+            public void onStartTrackingTouch(SeekBar sb) {
+            }
 
             public void onStopTrackingTouch(SeekBar sb) {
+                Prefs.setStrength(MainActivity.this, sb.getProgress());
                 if (pcm != null && selected != 0) processAndPlay();
             }
         });
@@ -230,14 +364,14 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowlp = new LinearLayout.LayoutParams(-1, -2);
-        rowlp.topMargin = dp(14);
+        rowlp.topMargin = dp(16);
         panel.addView(row, rowlp);
 
-        playBtn = button("اسمع النتيجة", CHIP, TEXT, 54);
-        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, dp(54));
-        plp2.weight = 1f;
-        plp2.rightMargin = dp(6);
-        playBtn.setLayoutParams(plp2);
+        playBtn = pill("اسمع النتيجة", Ui.PURPLE, 0xFFFFFFFF, 0, 0, 15);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(0, dp(52));
+        pblp.weight = 1f;
+        pblp.leftMargin = dp(5);
+        playBtn.setLayoutParams(pblp);
         playBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 playPreview();
@@ -245,45 +379,82 @@ public class MainActivity extends Activity {
         });
         row.addView(playBtn);
 
-        Button orig = button("الأصلي", CHIP, TEXT, 54);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, dp(54));
-        olp.weight = 1f;
-        olp.leftMargin = dp(6);
-        orig.setLayoutParams(olp);
-        orig.setOnClickListener(new View.OnClickListener() {
+        origBtn = pill("الأصلي", Ui.SURFACE2, Ui.TEXT, dp(1), Ui.BORDER, 15);
+        LinearLayout.LayoutParams oblp = new LinearLayout.LayoutParams(0, dp(52));
+        oblp.weight = 1f;
+        oblp.rightMargin = dp(5);
+        origBtn.setLayoutParams(oblp);
+        origBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 playOriginal();
             }
         });
-        row.addView(orig);
+        row.addView(origBtn);
 
-        saveBtn = button("احفظ وشارك", 0xFF2E7D4F, 0xFFFFFFFF, 58);
-        saveBtn.setTextSize(18);
-        LinearLayout.LayoutParams savlp = new LinearLayout.LayoutParams(-1, dp(58));
-        savlp.topMargin = dp(14);
-        saveBtn.setLayoutParams(savlp);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row2lp = new LinearLayout.LayoutParams(-1, -2);
+        row2lp.topMargin = dp(10);
+        panel.addView(row2, row2lp);
+
+        saveBtn = pill("احفظ", Ui.LIME, Ui.ON_LIME, 0, 0, 17);
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, dp(56));
+        sblp.weight = 1f;
+        sblp.leftMargin = dp(5);
+        saveBtn.setLayoutParams(sblp);
         saveBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                saveAndShare();
+                saveTake();
             }
         });
-        panel.addView(saveBtn);
+        row2.addView(saveBtn);
 
-        TextView hint = label("التسجيلات بتتحفظ في Music/غيّر صوتك", 12, MUTED, false);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
-        hlp.topMargin = dp(14);
-        root.addView(hint, hlp);
+        shareBtn = pill("شارك", Ui.SURFACE2, Ui.DIM, dp(1), Ui.BORDER, 15);
+        LinearLayout.LayoutParams shblp = new LinearLayout.LayoutParams(0, dp(56));
+        shblp.weight = 1f;
+        shblp.rightMargin = dp(5);
+        shareBtn.setLayoutParams(shblp);
+        shareBtn.setEnabled(false);
+        shareBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (lastSaved != null) share(lastSaved);
+            }
+        });
+        row2.addView(shareBtn);
 
-        paintChips();
+        destHint = Ui.text(this, "الحفظ في: " + Prefs.destLabel(this), 12, Ui.FAINT, false);
+        destHint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dhlp = new LinearLayout.LayoutParams(-1, -2);
+        dhlp.topMargin = dp(16);
+        root.addView(destHint, dhlp);
+
         return sv;
     }
 
+    private String pct() {
+        int p = strengthBar == null ? 5 : strengthBar.getProgress();
+        return "٪" + (p * 10);
+    }
+
+    private void paintSource() {
+        boolean mic = source == Prefs.SRC_MIC;
+        srcMic.setBackground(Ui.fill(mic ? Ui.LIME : 0x00000000, dp(13)));
+        srcMic.setTextColor(mic ? Ui.ON_LIME : Ui.DIM);
+        srcInt.setBackground(Ui.fill(!mic ? Ui.LIME : 0x00000000, dp(13)));
+        srcInt.setTextColor(!mic ? Ui.ON_LIME : Ui.DIM);
+        srcHint.setText(mic
+                ? "بيسجل من مايك الموبايل."
+                : "بيسجل صوت الجهاز نفسه (أغاني/فيديوهات/مكالمات مش). هيطلب منك موافقة تسجيل الشاشة.");
+    }
+
     private void paintChips() {
+        if (chips == null) return;
         for (int i = 0; i < chips.length; i++) {
             boolean on = i == selected;
-            chips[i].setBackground(bg(on ? CHIP_ON : CHIP, dp(12), on ? 0 : dp(1), 0xFF33333D));
-            chips[i].setTextColor(on ? 0xFF141414 : TEXT);
+            chips[i].setBackground(Ui.outline(on ? Ui.LIME_SOFT : Ui.SURFACE2, dp(13),
+                    dp(1), on ? Ui.LIME : Ui.BORDER));
+            chips[i].setTextColor(on ? Ui.LIME : Ui.DIM);
+            chips[i].setTypeface(Ui.tf(this, on));
         }
     }
 
@@ -291,153 +462,243 @@ public class MainActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
-    private void setStatus(String s) {
-        status.setText(s);
+    private void buzz(int ms) {
+        if (!Prefs.vibrate(this)) return;
+        try {
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v != null) v.vibrate(ms);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void confirm(String title, String body, String ok, final Runnable onOk) {
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.outline(Ui.SURFACE, dp(22), dp(1), Ui.BORDER));
+        box.setPadding(dp(20), dp(20), dp(20), dp(16));
+        box.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        box.addView(Ui.text(this, title, 17, Ui.TEXT, true));
+        TextView b = Ui.text(this, body, 13, Ui.DIM, false);
+        b.setLineSpacing(dp(4), 1f);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(10);
+        box.addView(b, blp);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.topMargin = dp(18);
+        box.addView(row, rlp);
+
+        TextView cancel = pill("إلغاء", Ui.SURFACE2, Ui.DIM, dp(1), Ui.BORDER, 14);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(48));
+        clp.weight = 1f;
+        clp.leftMargin = dp(5);
+        cancel.setLayoutParams(clp);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                d.dismiss();
+            }
+        });
+        row.addView(cancel);
+
+        TextView okBtn = pill(ok, Ui.LIME, Ui.ON_LIME, 0, 0, 15);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, dp(48));
+        olp.weight = 1f;
+        olp.rightMargin = dp(5);
+        okBtn.setLayoutParams(olp);
+        okBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                d.dismiss();
+                onOk.run();
+            }
+        });
+        row.addView(okBtn);
+
+        d.setContentView(box);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            w.setLayout(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
     }
 
     // ---------------- recording ----------------
 
-    private void askPermissionAndRecord() {
+    private boolean isRecording() {
+        return mic.isRecording() || internalRecording;
+    }
+
+    private void onRecord() {
+        if (isRecording()) {
+            stopRecording();
+            return;
+        }
+        if (source == Prefs.SRC_MIC) {
+            askMicThenStart();
+        } else {
+            askInternal();
+        }
+    }
+
+    private void askMicThenStart() {
         if (Build.VERSION.SDK_INT < 23
                 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startRecording();
+            startMic();
         } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 7);
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
         }
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
-        if (code == 7) {
-            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startRecording();
+        if (code == REQ_MIC) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startMic();
             else toast("لازم إذن المايك عشان أسجل");
         }
     }
 
-    private void startRecording() {
+    private void startMic() {
         stopPlayer();
-        int minBuf = AudioRecord.getMinBufferSize(Dsp.SR, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT);
-        if (minBuf <= 0) minBuf = 8192;
-        try {
-            rec = new AudioRecord(MediaRecorder.AudioSource.MIC, Dsp.SR,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                    Math.max(minBuf * 2, 16384));
-        } catch (Throwable t) {
-            rec = null;
-        }
-        if (rec == null || rec.getState() != AudioRecord.STATE_INITIALIZED) {
-            if (rec != null) rec.release();
-            rec = null;
+        if (!mic.start()) {
             toast("مش قادر أفتح المايك");
             return;
         }
-        isRec = true;
-        shownSec = -1;
-        pcm = null;
-        lastPreview = null;
-        panel.setVisibility(View.GONE);
-        recordBtn.setText("وقّف التسجيل");
-        recordBtn.setBackground(bg(REC_RED, dp(14), 0, 0));
-        setStatus("بسجّل… اتكلم عادي");
-        recThread = new Thread(new Runnable() {
-            public void run() {
-                recordLoop();
-            }
-        }, "rec");
-        recThread.start();
+        beginRecordingUi();
+        statusLbl.setText("بسجّل من المايك…");
     }
 
-    private void recordLoop() {
-        final int cap = Dsp.SR * 180;
-        short[] all = new short[Dsp.SR * 15];
-        int len = 0;
-        short[] buf = new short[2048];
-        long t0 = System.currentTimeMillis();
-        try {
-            rec.startRecording();
-        } catch (Throwable t) {
-            isRec = false;
-        }
-        int errors = 0;
-        while (isRec) {
-            int n = rec.read(buf, 0, buf.length);
-            if (n < 0) {
-                errors++;
-                if (errors > 20) break;
-                try { Thread.sleep(20); } catch (InterruptedException ignored) { break; }
-                continue;
-            }
-            if (n > 0) {
-                if (len + n > all.length) {
-                    int want = Math.min(cap, Math.max(all.length * 2, len + n));
-                    if (want <= all.length) break;
-                    short[] na = new short[want];
-                    System.arraycopy(all, 0, na, 0, len);
-                    all = na;
+    private void beginRecordingUi() {
+        panel.setVisibility(View.GONE);
+        preview = null;
+        pcm = null;
+        lastSaved = null;
+        shareBtn.setEnabled(false);
+        shareBtn.setTextColor(Ui.DIM);
+        recBtn.setRecording(true);
+        recBtn.setTime("0:00");
+        buzz(18);
+        startTicker();
+    }
+
+    private void startTicker() {
+        stopTicker();
+        ticker = new Runnable() {
+            public void run() {
+                if (!isRecording()) return;
+                float lvl;
+                int sec;
+                if (mic.isRecording()) {
+                    lvl = mic.level();
+                    sec = mic.seconds();
+                } else {
+                    lvl = CaptureService.level;
+                    sec = CaptureService.seconds;
                 }
-                System.arraycopy(buf, 0, all, len, n);
-                len += n;
+                recBtn.setLevel(lvl);
+                recBtn.setTime(fmt(sec));
+                timeLbl.setText(fmt(sec));
+                ui.postDelayed(ticker, 100);
             }
-            final int sec = (int) ((System.currentTimeMillis() - t0) / 1000);
-            if (sec != shownSec) {
-                shownSec = sec;
-                ui.post(new Runnable() {
+        };
+        ui.post(ticker);
+    }
+
+    private void stopTicker() {
+        if (ticker != null) {
+            ui.removeCallbacks(ticker);
+            ticker = null;
+        }
+    }
+
+    private void askInternal() {
+        if (Build.VERSION.SDK_INT < 29) {
+            toast("تسجيل صوت الجهاز محتاج أندرويد 10 أو أحدث");
+            return;
+        }
+        confirm("تسجيل صوت الجهاز",
+                "أندرويد هيظهرلك تحذير إن التطبيق هيقدر يشوف الشاشة. ده مطلوب من النظام لتسجيل الصوت الداخلي، وإحنا مش بنسجل الشاشة ولا بنبعتها في أي مكان.\n\nمش هيشتغل مع تطبيقات بتمنع التسجيل (بنوك، مكالمات، وبعض تطبيقات الفيديو).",
+                "تمام", new Runnable() {
                     public void run() {
-                        timer.setText(fmt(sec));
+                        MediaProjectionManager mpm = (MediaProjectionManager)
+                                getSystemService(MEDIA_PROJECTION_SERVICE);
+                        try {
+                            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJ);
+                        } catch (Throwable t) {
+                            toast("مش قادر أطلب موافقة تسجيل الشاشة");
+                        }
                     }
                 });
-            }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_PROJ) return;
+        if (res != RESULT_OK || data == null) {
+            toast("لازم توافق على تسجيل الشاشة عشان نسجل صوت الجهاز");
+            return;
         }
-        try {
-            rec.stop();
-        } catch (Throwable ignored) {
-        }
-        try {
-            rec.release();
-        } catch (Throwable ignored) {
-        }
-        rec = null;
-        short[] out = new short[len];
-        System.arraycopy(all, 0, out, 0, len);
-        final short[] done = out;
-        ui.post(new Runnable() {
-            public void run() {
-                finishRecording(done);
-            }
-        });
+        stopPlayer();
+        CaptureService.sink = this;
+        Intent i = new Intent(this, CaptureService.class)
+                .setAction(CaptureService.ACTION_START)
+                .putExtra(CaptureService.EXTRA_CODE, res)
+                .putExtra(CaptureService.EXTRA_DATA, data);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+        else startService(i);
+        internalRecording = true;
+        beginRecordingUi();
+        statusLbl.setText("بسجّل صوت الجهاز… شغّل اللي انت عايزه");
     }
 
     private void stopRecording() {
-        if (!isRec) return;
-        isRec = false;
-        recordBtn.setEnabled(false);
-        setStatus("بجهّز التسجيل…");
-        final Thread t = recThread;
-        ui.postDelayed(new Runnable() {
-            public void run() {
-                recordBtn.setEnabled(true);
-            }
-        }, 900);
-        if (t != null) {
-            try {
-                t.join(1500);
-            } catch (InterruptedException ignored) {
-            }
+        if (mic.isRecording()) {
+            short[] data = mic.stop();
+            buzz(12);
+            doneRecording(data);
+        } else if (internalRecording) {
+            startService(new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_STOP));
+            statusLbl.setText("بجهّز التسجيل…");
         }
     }
 
-    private void finishRecording(short[] data) {
-        recordBtn.setText("ابدأ تسجيل جديد");
-        recordBtn.setBackground(bg(ACCENT, dp(14), 0, 0));
-        if (data.length < Dsp.SR / 3) {
-            setStatus("التسجيل قصير جدًا، جرّب تاني");
+    @Override
+    public void onDone(short[] data) {
+        internalRecording = false;
+        buzz(12);
+        doneRecording(data);
+    }
+
+    @Override
+    public void onFail(String message) {
+        internalRecording = false;
+        recBtn.setRecording(false);
+        stopTicker();
+        statusLbl.setText(message);
+        toast(message);
+    }
+
+    private void doneRecording(short[] data) {
+        recBtn.setRecording(false);
+        recBtn.setTime("");
+        stopTicker();
+        if (data == null || data.length < Dsp.SR / 3) {
+            statusLbl.setText("التسجيل قصير جدًا، جرّب تاني");
+            timeLbl.setText("0:00");
             return;
         }
         pcm = data;
         panel.setVisibility(View.VISIBLE);
-        setStatus("التسجيل " + fmt(data.length / Dsp.SR) + " — اختار صوت من اللي تحت");
-        selectPreset(1);
+        wave.setData(pcm);
+        wave.setProgress(0f);
+        timeLbl.setText(fmt(pcm.length / Dsp.SR));
+        statusLbl.setText("التسجيل " + fmt(pcm.length / Dsp.SR) + " — اختار صوت من اللي تحت");
+        selectPreset(Prefs.effect(this));
     }
 
     private String fmt(int sec) {
@@ -448,6 +709,7 @@ public class MainActivity extends Activity {
 
     private void selectPreset(int idx) {
         selected = idx;
+        Prefs.setEffect(this, idx);
         paintChips();
         processAndPlay();
     }
@@ -458,7 +720,7 @@ public class MainActivity extends Activity {
         final int myGen = ++gen;
         final int idx = selected;
         final double s = strength;
-        setStatus("بجهّز صوت «" + NAMES[idx] + "»…");
+        statusLbl.setText("بجهّز صوت «" + NAMES[idx] + "»…");
         playBtn.setEnabled(false);
         saveBtn.setEnabled(false);
         ex.execute(new Runnable() {
@@ -478,11 +740,11 @@ public class MainActivity extends Activity {
                 ui.post(new Runnable() {
                     public void run() {
                         if (myGen != gen) return;
-                        lastPreview = out;
+                        preview = out;
                         playBtn.setEnabled(true);
                         saveBtn.setEnabled(true);
-                        setStatus("الصوت: " + NAMES[idx]);
-                        play(f.getAbsolutePath());
+                        statusLbl.setText("الصوت: " + NAMES[idx]);
+                        play(f.getAbsolutePath(), true);
                     }
                 });
             }
@@ -490,12 +752,11 @@ public class MainActivity extends Activity {
     }
 
     private void playPreview() {
-        if (lastPreview == null) {
+        if (preview == null) {
             toast("اختار صوت الأول");
             return;
         }
-        File f = new File(getCacheDir(), "preview.wav");
-        play(f.getAbsolutePath());
+        play(new File(getCacheDir(), "preview.wav").getAbsolutePath(), true);
     }
 
     private void playOriginal() {
@@ -510,14 +771,14 @@ public class MainActivity extends Activity {
                 }
                 ui.post(new Runnable() {
                     public void run() {
-                        play(f.getAbsolutePath());
+                        play(f.getAbsolutePath(), false);
                     }
                 });
             }
         });
     }
 
-    private void play(String path) {
+    private void play(String path, boolean withProgress) {
         stopPlayer();
         try {
             player = new MediaPlayer();
@@ -529,12 +790,41 @@ public class MainActivity extends Activity {
                     stopPlayer();
                 }
             });
+            if (withProgress) startPlayTicker();
         } catch (Throwable t) {
             toast("مش قادر أشغّل الصوت");
         }
     }
 
+    private void startPlayTicker() {
+        stopPlayTicker();
+        playTicker = new Runnable() {
+            public void run() {
+                if (player == null) {
+                    wave.setProgress(0f);
+                    return;
+                }
+                try {
+                    int d = player.getDuration();
+                    int p = player.getCurrentPosition();
+                    if (d > 0) wave.setProgress((float) p / d);
+                } catch (Throwable ignored) {
+                }
+                ui.postDelayed(playTicker, 100);
+            }
+        };
+        ui.post(playTicker);
+    }
+
+    private void stopPlayTicker() {
+        if (playTicker != null) {
+            ui.removeCallbacks(playTicker);
+            playTicker = null;
+        }
+    }
+
     private void stopPlayer() {
+        stopPlayTicker();
         if (player != null) {
             try {
                 player.stop();
@@ -546,75 +836,38 @@ public class MainActivity extends Activity {
             }
             player = null;
         }
+        if (wave != null) wave.setProgress(0f);
     }
 
     // ---------------- save ----------------
 
-    private void saveAndShare() {
-        if (lastPreview == null) {
+    private void saveTake() {
+        if (preview == null) {
             toast("اسمع النتيجة الأول وبعدين احفظ");
             return;
         }
-        final short[] data = lastPreview;
-        final String name = "sawt-"
-                + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".wav";
-        setStatus("بحفظ…");
+        final short[] data = preview;
+        saveBtn.setEnabled(false);
+        statusLbl.setText("بحفظ…");
         ex.execute(new Runnable() {
             public void run() {
-                Uri uri = null;
-                String where;
-                try {
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        ContentValues cv = new ContentValues();
-                        cv.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
-                        cv.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
-                        cv.put(MediaStore.Audio.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_MUSIC + "/غيّر صوتك");
-                        cv.put(MediaStore.Audio.Media.IS_PENDING, 1);
-                        uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
-                        if (uri == null) throw new Exception("insert فشل");
-                        OutputStream os = getContentResolver().openOutputStream(uri);
-                        Wav.write(os, data, Dsp.SR);
-                        os.close();
-                        ContentValues done = new ContentValues();
-                        done.put(MediaStore.Audio.Media.IS_PENDING, 0);
-                        getContentResolver().update(uri, done, null, null);
-                        where = "Music/غيّر صوتك";
-                    } else {
-                        File dir = new File(Environment.getExternalStoragePublicDirectory(
-                                Environment.DIRECTORY_MUSIC), "غيّر صوتك");
-                        if (!dir.exists()) dir.mkdirs();
-                        File f = new File(dir, name);
-                        Wav.write(f, data, Dsp.SR);
-                        MediaScannerConnection.scanFile(MainActivity.this,
-                                new String[]{f.getAbsolutePath()}, null, null);
-                        try {
-                            ContentValues cv = new ContentValues();
-                            cv.put(MediaStore.Audio.Media.DATA, f.getAbsolutePath());
-                            cv.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
-                            cv.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
-                            uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
-                        } catch (Throwable ignored) {
-                        }
-                        where = "Music/غيّر صوتك";
-                    }
-                    final Uri u = uri;
-                    final String w = where;
-                    ui.post(new Runnable() {
-                        public void run() {
-                            setStatus("اتحفظ في " + w);
-                            toast("اتحفظ في " + w);
-                            if (u != null) share(u);
-                        }
-                    });
-                } catch (final Throwable t) {
-                    ui.post(new Runnable() {
-                        public void run() {
-                            setStatus("الحفظ فشل: " + t.getMessage());
+                final Saver.Result r = Saver.save(MainActivity.this, data);
+                ui.post(new Runnable() {
+                    public void run() {
+                        saveBtn.setEnabled(true);
+                        if (r.error != null) {
+                            statusLbl.setText("الحفظ فشل: " + r.error);
                             toast("الحفظ فشل");
+                            return;
                         }
-                    });
-                }
+                        lastSaved = r.uri;
+                        statusLbl.setText("اتحفظ في " + r.label);
+                        toast("اتحفظ في " + r.label);
+                        shareBtn.setEnabled(true);
+                        shareBtn.setTextColor(Ui.TEXT);
+                        if (Prefs.autoShare(MainActivity.this) && r.uri != null) share(r.uri);
+                    }
+                });
             }
         });
     }
@@ -629,22 +882,5 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             toast("مفيش تطبيق للمشاركة");
         }
-    }
-
-    // ---------------- lifecycle ----------------
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        if (isRec) stopRecording();
-        stopPlayer();
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        isRec = false;
-        stopPlayer();
-        ex.shutdownNow();
     }
 }
