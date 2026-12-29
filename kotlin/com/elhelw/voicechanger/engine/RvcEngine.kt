@@ -51,8 +51,23 @@ class RvcEngine {
             hubert = h
             rmvpe = r
             synth = s
-            pipe = RvcFilePipeline(e, h, r, s, idx)
             modelName = File(modelPath).name
+
+            if (!h.inputInfo.keys.contains("source")) {
+                release()
+                return "الأساسيات غلط — HuBERT مش الملف المتوقع"
+            }
+            if (!r.inputInfo.keys.contains("input")) {
+                release()
+                return "الأساسيات غلط — RMVPE مش الملف المتوقع"
+            }
+            val si = s.inputInfo.keys
+            val so = s.outputInfo.keys
+            if (!(si.contains("phone") && si.contains("pitch") && si.contains("pitchf") && so.contains("audio"))) {
+                release()
+                return "الملف ده مش موديل صوت RVC — مدخلاته: " + si.joinToString("، ")
+            }
+            pipe = RvcFilePipeline(e, h, r, s, idx)
             "ok"
         } catch (t: Throwable) {
             release()

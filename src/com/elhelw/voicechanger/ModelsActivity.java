@@ -269,7 +269,8 @@ public class ModelsActivity extends Activity {
         List<File> models = ModelStore.models(this);
         String sel = ModelStore.selected(this);
         if (models.isEmpty()) {
-            TextView empty = Ui.text(this, "مفيش موديلات لسه.", 12, Ui.FAINT, false);
+            TextView empty = Ui.text(this, "مفيش موديلات صوت لسه — نزّل صوت من المستودع فوق.",
+                    12, Ui.FAINT, false);
             empty.setPadding(0, dp(6), 0, dp(6));
             listBox.addView(empty);
         }

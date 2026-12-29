@@ -1075,6 +1075,9 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     }
 
     private void finishModel(final String msg) {
+        if (msg != null && msg.contains("موديل صوت")) {
+            ModelStore.setSelected(this, "");
+        }
         ui.post(new Runnable() {
             public void run() {
                 converting = false;

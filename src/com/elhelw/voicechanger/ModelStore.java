@@ -261,11 +261,22 @@ public final class ModelStore {
         if (all == null) return out;
         for (File f : all) {
             String n = f.getName();
-            if (n.endsWith(".onnx") && !n.equals("hubert_dyn8.onnx") && !n.equals("rmvpe_q8.onnx")) {
-                out.add(f);
-            }
+            if (!n.endsWith(".onnx")) continue;
+            if (n.equals("hubert_dyn8.onnx") || n.equals("rmvpe_q8.onnx")) continue;
+            if (isBaseFile(c, f)) continue;
+            out.add(f);
         }
         return out;
+    }
+
+    public static boolean isBaseFile(Context c, File f) {
+        try {
+            String p = f.getCanonicalPath();
+            if (p.equals(hubert(c).getCanonicalPath()) || p.equals(rmvpe(c).getCanonicalPath())) return true;
+        } catch (Throwable ignored) {
+        }
+        String n = f.getName().toLowerCase();
+        return n.equals("hubert_dyn8.onnx") || n.equals("rmvpe_q8.onnx");
     }
 
     public static String selected(Context c) {
@@ -280,7 +291,12 @@ public final class ModelStore {
         String p = selected(c);
         if (p == null || p.length() == 0) return null;
         File f = new File(p);
-        return f.isFile() ? f : null;
+        if (!f.isFile()) return null;
+        if (isBaseFile(c, f)) {
+            setSelected(c, "");
+            return null;
+        }
+        return f;
     }
 
     public static boolean ready(Context c) {
@@ -308,6 +324,10 @@ public final class ModelStore {
         if (dst.length() < 1024 * 1024) {
             dst.delete();
             throw new Exception("الملف صغير أوي — مش موديل ONNX");
+        }
+        if (isBaseFile(c, dst)) {
+            dst.delete();
+            throw new Exception("ده ملف أساسيات (HuBERT/RMVPE) مش موديل صوت");
         }
         return dst;
     }
