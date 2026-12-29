@@ -1,3 +1,6 @@
 build/
 *.apk
 keys/
+
+# large native libs are fetched by build.sh (see README)
+lib/

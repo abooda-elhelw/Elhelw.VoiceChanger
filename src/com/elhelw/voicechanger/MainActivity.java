@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.GridLayout;
+import android.widget.ProgressBar;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,6 +30,8 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.Locale;
+import com.elhelw.voicechanger.engine.RvcEngine;
+
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -74,6 +77,13 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     private Runnable playTicker;
     private Uri lastSaved;
     private int gen;
+    private int previewSr = Dsp.SR;
+    private LinearLayout modelBox;
+    private TextView modelName;
+    private TextView modelBtn;
+    private TextView modelStatus;
+    private ProgressBar modelBar;
+    private boolean converting;
 
     // ---------------- lifecycle ----------------
 
@@ -102,6 +112,7 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         source = Prefs.source(this);
         strength = Prefs.strengthValue(this);
         paintSource();
+        refreshModelCard();
         destHint.setText("الحفظ في: " + Prefs.destLabel(this));
     }
 
@@ -381,6 +392,55 @@ public class MainActivity extends Activity implements CaptureService.Sink {
             }
         });
         panel.addView(strengthBar, new LinearLayout.LayoutParams(-1, -2));
+
+        modelBox = new LinearLayout(this);
+        modelBox.setOrientation(LinearLayout.VERTICAL);
+        modelBox.setBackground(Ui.outline(Ui.SURFACE2, dp(16), dp(1), Ui.BORDER));
+        modelBox.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams mblp = new LinearLayout.LayoutParams(-1, -2);
+        mblp.topMargin = dp(18);
+        panel.addView(modelBox, mblp);
+
+        modelBox.addView(Ui.text(this, "صوت مستنسخ (موديل)", 14, Ui.TEXT, true));
+        modelName = Ui.text(this, "", 12, Ui.DIM, false);
+        LinearLayout.LayoutParams mnlp = new LinearLayout.LayoutParams(-1, -2);
+        mnlp.topMargin = dp(6);
+        modelBox.addView(modelName, mnlp);
+
+        modelBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        modelBar.setMax(1000);
+        GradientDrawable mtb = Ui.fill(Ui.SURFACE, dp(4));
+        GradientDrawable mtf = Ui.fill(Ui.PURPLE, dp(4));
+        android.graphics.drawable.ClipDrawable mclip = new android.graphics.drawable.ClipDrawable(mtf,
+                Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL);
+        android.graphics.drawable.LayerDrawable mlayers = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{mtb, mclip});
+        mlayers.setLayerInset(1, dp(1), dp(1), dp(1), dp(1));
+        modelBar.setProgressDrawable(mlayers);
+        LinearLayout.LayoutParams mblp2 = new LinearLayout.LayoutParams(-1, dp(8));
+        mblp2.topMargin = dp(10);
+        modelBar.setVisibility(View.GONE);
+        modelBox.addView(modelBar, mblp2);
+
+        modelStatus = Ui.text(this, "", 11, Ui.FAINT, false);
+        LinearLayout.LayoutParams mslp2 = new LinearLayout.LayoutParams(-1, -2);
+        mslp2.topMargin = dp(6);
+        modelBox.addView(modelStatus, mslp2);
+
+        modelBtn = pill("حوّل بالموديل", Ui.PURPLE, 0xFFFFFFFF, 0, 0, 14);
+        LinearLayout.LayoutParams mbtnlp = new LinearLayout.LayoutParams(-1, dp(50));
+        mbtnlp.topMargin = dp(10);
+        modelBtn.setLayoutParams(mbtnlp);
+        modelBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (ModelStore.ready(MainActivity.this)) convertWithModel();
+                else {
+                    startActivity(new Intent(MainActivity.this, ModelsActivity.class));
+                    toast("نزّل الأساسيات واستورد موديل الأول");
+                }
+            }
+        });
+        modelBox.addView(modelBtn);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -762,6 +822,7 @@ public class MainActivity extends Activity implements CaptureService.Sink {
                     public void run() {
                         if (myGen != gen) return;
                         preview = out;
+                        previewSr = Dsp.SR;
                         playBtn.setEnabled(true);
                         saveBtn.setEnabled(true);
                         statusLbl.setText("الصوت: " + NAMES[idx]);
@@ -868,11 +929,12 @@ public class MainActivity extends Activity implements CaptureService.Sink {
             return;
         }
         final short[] data = preview;
+        final int sr = previewSr;
         saveBtn.setEnabled(false);
         statusLbl.setText("بحفظ…");
         ex.execute(new Runnable() {
             public void run() {
-                final Saver.Result r = Saver.save(MainActivity.this, data);
+                final Saver.Result r = Saver.save(MainActivity.this, data, sr);
                 ui.post(new Runnable() {
                     public void run() {
                         saveBtn.setEnabled(true);
@@ -889,6 +951,136 @@ public class MainActivity extends Activity implements CaptureService.Sink {
                         if (Prefs.autoShare(MainActivity.this) && r.uri != null) share(r.uri);
                     }
                 });
+            }
+        });
+    }
+
+    // ---------------- cloned model ----------------
+
+    private void refreshModelCard() {
+        if (modelName == null || modelBtn == null) return;
+        boolean basics = ModelStore.basicsReady(this);
+        File m = ModelStore.selectedFile(this);
+        if (!basics) {
+            modelName.setText("نزّل الأساسيات الأول (HuBERT + RMVPE)");
+            modelBtn.setText("افتح الموديلات");
+            modelName.setTextColor(Ui.DIM);
+        } else if (m == null) {
+            modelName.setText("مفيش موديل مختار — استورد ملف .onnx");
+            modelBtn.setText("افتح الموديلات");
+            modelName.setTextColor(Ui.DIM);
+        } else {
+            modelName.setText("الموديل: " + m.getName());
+            modelBtn.setText(converting ? "بيحوّل…" : "حوّل بالموديل");
+            modelName.setTextColor(Ui.LIME);
+        }
+    }
+
+    private void convertWithModel() {
+        if (pcm == null) {
+            toast("سجل حاجة الأول");
+            return;
+        }
+        if (converting) return;
+        if (!ModelStore.ready(this)) {
+            refreshModelCard();
+            return;
+        }
+        stopPlayer();
+        converting = true;
+        modelBtn.setEnabled(false);
+        modelBar.setVisibility(View.VISIBLE);
+        modelBar.setProgress(0);
+        modelStatus.setText("بجهّز الموديل…");
+        refreshModelCard();
+        final short[] src = pcm;
+        final String hub = ModelStore.hubert(this).getAbsolutePath();
+        final String rmv = ModelStore.rmvpe(this).getAbsolutePath();
+        File mf = ModelStore.selectedFile(this);
+        final String model = mf == null ? "" : mf.getAbsolutePath();
+        final int threads = Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
+        ex.execute(new Runnable() {
+            public void run() {
+                final RvcEngine eng = new RvcEngine();
+                try {
+                    String err = eng.load(hub, rmv, model, threads);
+                    if (!"ok".equals(err)) {
+                        finishModel(err);
+                        return;
+                    }
+                    float[] f = new float[src.length];
+                    for (int i = 0; i < src.length; i++) f[i] = src[i] / 32768f;
+                    final float[] x16 = eng.to16k(f, Dsp.SR);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            modelStatus.setText("بيحوّل…");
+                        }
+                    });
+                    float[] out = eng.convert(x16, 0f, 0.5f, new Progress() {
+                        public void on(final String stage, final float p) {
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    modelBar.setProgress((int) (p * 1000));
+                                    String st = (stage == null || stage.length() == 0) ? "التحويل" : stage;
+                                    modelStatus.setText(st + " — ٪" + (int) (p * 100));
+                                }
+                            });
+                        }
+                    });
+                    if (out == null || out.length < 1000) {
+                        finishModel("مفيش ناتج من الموديل");
+                        return;
+                    }
+                    short[] shorts = new short[out.length];
+                    for (int i = 0; i < out.length; i++) {
+                        float v = out[i];
+                        if (v > 1f) v = 1f;
+                        if (v < -1f) v = -1f;
+                        shorts[i] = (short) Math.round(v * 32767f);
+                    }
+                    final short[] result = shorts;
+                    final File file = new File(getCacheDir(), "preview.wav");
+                    try {
+                        Wav.write(file, result, 48000);
+                    } catch (Throwable ignored) {
+                    }
+                    ui.post(new Runnable() {
+                        public void run() {
+                            preview = result;
+                            previewSr = 48000;
+                            converting = false;
+                            modelBtn.setEnabled(true);
+                            modelBar.setProgress(1000);
+                            modelStatus.setText("خلص التحويل — اسمع النتيجة");
+                            refreshModelCard();
+                            playBtn.setEnabled(true);
+                            saveBtn.setEnabled(true);
+                            statusLbl.setText("الصوت: " + (ModelStore.selectedFile(MainActivity.this) == null
+                                    ? "موديل" : ModelStore.selectedFile(MainActivity.this).getName()));
+                            play(file.getAbsolutePath(), true);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    finishModel("التحويل فشل: " + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+                } finally {
+                    try {
+                        eng.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void finishModel(final String msg) {
+        ui.post(new Runnable() {
+            public void run() {
+                converting = false;
+                modelBtn.setEnabled(true);
+                modelBar.setVisibility(View.GONE);
+                modelStatus.setText(msg);
+                refreshModelCard();
+                toast(msg);
             }
         });
     }

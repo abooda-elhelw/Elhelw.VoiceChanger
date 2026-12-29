@@ -150,6 +150,10 @@ public final class Saver {
     }
 
     public static Result save(Context c, short[] pcm) {
+        return save(c, pcm, Dsp.SR);
+    }
+
+    public static Result save(Context c, short[] pcm, int sr) {
         Result r = new Result();
         String name = fileName();
         int dest = Prefs.dest(c);
@@ -165,11 +169,11 @@ public final class Saver {
                 dest = Prefs.DEST_MUSIC;
             }
             if (Build.VERSION.SDK_INT >= 29) {
-                r.uri = saveMediaStore(c, dest, name, pcm);
+                r.uri = saveMediaStore(c, dest, name, pcm, sr);
                 r.label = labelFor(dest);
                 return r;
             }
-            r.label = saveLegacy(c, dest, name, pcm);
+            r.label = saveLegacy(c, dest, name, pcm, sr);
             return r;
         } catch (Throwable t) {
             r.error = t.getMessage() == null ? "فشل الحفظ" : t.getMessage();
@@ -199,7 +203,7 @@ public final class Saver {
         }
     }
 
-    private static Uri saveMediaStore(Context c, int dest, String name, short[] pcm) throws Exception {
+    private static Uri saveMediaStore(Context c, int dest, String name, short[] pcm, int sr) throws Exception {
         ContentResolver cr = c.getContentResolver();
         ContentValues cv = new ContentValues();
         cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -221,7 +225,7 @@ public final class Saver {
         Uri uri = cr.insert(collection, cv);
         if (uri == null) throw new Exception("insert فشل");
         OutputStream os = cr.openOutputStream(uri);
-        Wav.write(os, pcm, Dsp.SR);
+        Wav.write(os, pcm, sr);
         os.close();
         ContentValues done = new ContentValues();
         done.put(MediaStore.MediaColumns.IS_PENDING, 0);
@@ -229,13 +233,13 @@ public final class Saver {
         return uri;
     }
 
-    private static String saveLegacy(Context c, int dest, String name, short[] pcm) throws Exception {
+    private static String saveLegacy(Context c, int dest, String name, short[] pcm, int sr) throws Exception {
         File dir = new File(Environment.getExternalStoragePublicDirectory(baseDir(dest)), "غيّر صوتك");
         if (!dir.exists() && !dir.mkdirs()) throw new Exception("مش قادر أعمل المجلد");
         File f = new File(dir, name);
         FileOutputStream fos = new FileOutputStream(f);
         try {
-            Wav.write(fos, pcm, Dsp.SR);
+            Wav.write(fos, pcm, sr);
         } finally {
             fos.close();
         }
