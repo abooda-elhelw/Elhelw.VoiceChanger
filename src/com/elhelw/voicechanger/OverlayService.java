@@ -44,6 +44,11 @@ public class OverlayService extends Service {
     private TextView hint;
     private TextView saveBtn;
     private TextView[] chips;
+    private TextView dismiss;
+    private WindowManager.LayoutParams dlp;
+    private boolean overDismiss;
+    private float dismissCx;
+    private float dismissCy;
     private int effect;
     private Runnable ticker;
 
@@ -127,8 +132,10 @@ public class OverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         blp.gravity = Gravity.TOP | Gravity.START;
-        blp.x = dp(12);
-        blp.y = dp(160);
+        int sx = Prefs.bubbleX(this);
+        int sy = Prefs.bubbleY(this);
+        blp.x = sx >= 0 ? sx : dp(12);
+        blp.y = sy >= 0 ? sy : dp(160);
         bubble.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 togglePanel();
@@ -162,23 +169,115 @@ public class OverlayService extends Service {
                     case MotionEvent.ACTION_MOVE:
                         int dx = (int) (e.getRawX() - downX);
                         int dy = (int) (e.getRawY() - downY);
-                        if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true;
+                        if (!moved && (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6))) {
+                            moved = true;
+                            closePanel();
+                            showDismiss();
+                        }
+                        if (!moved) return true;
                         blp.x = startX + dx;
                         blp.y = startY + dy;
                         try {
                             wm.updateViewLayout(bubble, blp);
                         } catch (Throwable ignored) {
                         }
-                        if (expanded) placePanel();
+                        checkDismiss();
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (!moved) view.performClick();
+                        if (!moved) {
+                            view.performClick();
+                            return true;
+                        }
+                        hideDismiss();
+                        if (overDismiss) {
+                            dismissOverlay();
+                            return true;
+                        }
+                        Prefs.setBubblePos(OverlayService.this, blp.x, blp.y);
                         return true;
                     default:
                         return false;
                 }
             }
         });
+    }
+
+    private void showDismiss() {
+        if (dismiss != null) return;
+        int size = dp(58);
+        dismiss = Ui.text(this, "×", 26, 0xFFFFFFFF, true);
+        dismiss.setGravity(Gravity.CENTER);
+        dismiss.setBackground(Ui.outline(0xFF2A2438, size / 2f, dp(1), 0x66FFFFFF));
+        dlp = new WindowManager.LayoutParams(size, size,
+                Build.VERSION.SDK_INT >= 26
+                        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT);
+        dlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        dlp.y = dp(90);
+        try {
+            wm.addView(dismiss, dlp);
+        } catch (Throwable t) {
+            dismiss = null;
+            return;
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        dismissCx = dm.widthPixels / 2f;
+        dismissCy = dm.heightPixels - dp(90) - size / 2f;
+        overDismiss = false;
+        dismiss.post(new Runnable() {
+            public void run() {
+                try {
+                    int[] loc = new int[2];
+                    dismiss.getLocationOnScreen(loc);
+                    dismissCx = loc[0] + dismiss.getWidth() / 2f;
+                    dismissCy = loc[1] + dismiss.getHeight() / 2f;
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void hideDismiss() {
+        if (dismiss == null) return;
+        try {
+            wm.removeView(dismiss);
+        } catch (Throwable ignored) {
+        }
+        dismiss = null;
+        overDismiss = false;
+    }
+
+    private void checkDismiss() {
+        if (dismiss == null) return;
+        float bx = blp.x + dp(29);
+        float by = blp.y + dp(29);
+        try {
+            int[] loc = new int[2];
+            bubble.getLocationOnScreen(loc);
+            bx = loc[0] + bubble.getWidth() / 2f;
+            by = loc[1] + bubble.getHeight() / 2f;
+        } catch (Throwable ignored) {
+        }
+        float d = (float) Math.hypot(bx - dismissCx, by - dismissCy);
+        boolean hot = d < dp(70);
+        if (hot != overDismiss) {
+            overDismiss = hot;
+            dismiss.setBackground(Ui.outline(hot ? Ui.RED : 0xFF2A2438, dp(29),
+                    dp(1), hot ? Ui.RED : 0x66FFFFFF));
+            try {
+                dismiss.setTextColor(0xFFFFFFFF);
+                dismiss.setAlpha(hot ? 1f : 0.9f);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void dismissOverlay() {
+        Prefs.setOverlay(this, false);
+        stopSelf();
     }
 
     private void placePanel() {
@@ -236,6 +335,15 @@ public class OverlayService extends Service {
         box.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         TextView title = Ui.text(this, "تغيير الصوت", 14, Ui.TEXT, true);
+        title.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(OverlayService.this, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Throwable ignored) {
+                }
+            }
+        });
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2);
         tlp.weight = 1f;
         head.addView(title, tlp);
@@ -433,6 +541,7 @@ public class OverlayService extends Service {
             } catch (Throwable ignored) {
             }
         }
+        hideDismiss();
         if (bubble != null) {
             try {
                 wm.removeView(bubble);

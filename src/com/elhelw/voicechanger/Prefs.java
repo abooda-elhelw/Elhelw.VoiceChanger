@@ -97,6 +97,18 @@ public final class Prefs {
         sp(c).edit().putBoolean("autoshare", v).apply();
     }
 
+    public static int bubbleX(Context c) {
+        return sp(c).getInt("bx", -1);
+    }
+
+    public static int bubbleY(Context c) {
+        return sp(c).getInt("by", -1);
+    }
+
+    public static void setBubblePos(Context c, int x, int y) {
+        sp(c).edit().putInt("bx", x).putInt("by", y).apply();
+    }
+
     public static boolean amoled(Context c) {
         return sp(c).getBoolean("amoled", false);
     }
