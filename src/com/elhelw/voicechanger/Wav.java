@@ -19,6 +19,25 @@ public final class Wav {
         }
     }
 
+    /** 44-byte WAV header for streaming: write it first with dataLen 0, then patch it. */
+    public static byte[] header(int dataLen, int sampleRate) {
+        byte[] h = new byte[44];
+        putAscii(h, 0, "RIFF");
+        putInt(h, 4, 36 + dataLen);
+        putAscii(h, 8, "WAVE");
+        putAscii(h, 12, "fmt ");
+        putInt(h, 16, 16);
+        putShort(h, 20, 1);
+        putShort(h, 22, 1);
+        putInt(h, 24, sampleRate);
+        putInt(h, 28, sampleRate * 2);
+        putShort(h, 32, 2);
+        putShort(h, 34, 16);
+        putAscii(h, 36, "data");
+        putInt(h, 40, dataLen);
+        return h;
+    }
+
     public static void write(OutputStream os, short[] pcm, int sampleRate) throws IOException {
         int dataLen = pcm.length * 2;
         byte[] h = new byte[44];

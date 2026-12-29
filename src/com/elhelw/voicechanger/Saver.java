@@ -27,6 +27,124 @@ public final class Saver {
 
     private Saver() {}
 
+    public static String sampleName() {
+        return sampleName(false);
+    }
+
+    public static String sampleName(boolean quick) {
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date());
+        return (quick ? "voice-sample-30s-" : "voice-sample-") + stamp + ".wav";
+    }
+
+    /** Copies an already written WAV file into the destination chosen in settings. */
+    public static Result saveFile(Context c, File src, String name) {
+        Result r = new Result();
+        int dest = Prefs.dest(c);
+        try {
+            if (dest == Prefs.DEST_CUSTOM) {
+                String tree = Prefs.tree(c);
+                if (tree != null && tree.length() > 0 && copyTree(c, Uri.parse(tree), name, src)) {
+                    r.label = Prefs.treeName(c);
+                    return r;
+                }
+                dest = Prefs.DEST_MUSIC;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                r.uri = copyMediaStore(c, dest, name, src);
+                r.label = labelFor(dest);
+                return r;
+            }
+            File dir = new File(Environment.getExternalStoragePublicDirectory(baseDir(dest)), "غيّر صوتك");
+            if (!dir.exists() && !dir.mkdirs()) throw new Exception("مش قادر أعمل المجلد");
+            File f = new File(dir, name);
+            copy(src, f);
+            r.label = dir.getAbsolutePath();
+            return r;
+        } catch (Throwable t) {
+            r.error = t.getMessage() == null ? "فشل الحفظ" : t.getMessage();
+            return r;
+        }
+    }
+
+    private static void copy(File src, File dst) throws Exception {
+        java.io.InputStream in = new java.io.FileInputStream(src);
+        try {
+            OutputStream out = new FileOutputStream(dst);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+    }
+
+    private static Uri copyMediaStore(Context c, int dest, String name, File src) throws Exception {
+        ContentResolver cr = c.getContentResolver();
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        cv.put(MediaStore.MediaColumns.MIME_TYPE, "audio/wav");
+        String rel;
+        Uri collection;
+        if (dest == Prefs.DEST_DOWNLOADS) {
+            collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            rel = Environment.DIRECTORY_DOWNLOADS + "/غيّر صوتك";
+        } else {
+            collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            rel = Environment.DIRECTORY_MUSIC + "/غيّر صوتك";
+        }
+        cv.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+        cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = cr.insert(collection, cv);
+        if (uri == null) throw new Exception("insert فشل");
+        java.io.InputStream in = new java.io.FileInputStream(src);
+        try {
+            OutputStream os = cr.openOutputStream(uri);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            } finally {
+                os.close();
+            }
+        } finally {
+            in.close();
+        }
+        ContentValues done = new ContentValues();
+        done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        cr.update(uri, done, null, null);
+        return uri;
+    }
+
+    private static boolean copyTree(Context c, Uri tree, String name, File src) {
+        try {
+            ContentResolver cr = c.getContentResolver();
+            String docId = DocumentsContract.getTreeDocumentId(tree);
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+            Uri file = DocumentsContract.createDocument(cr, parent, "audio/wav", name);
+            if (file == null) return false;
+            java.io.InputStream in = new java.io.FileInputStream(src);
+            try {
+                OutputStream os = cr.openOutputStream(file);
+                try {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                } finally {
+                    os.close();
+                }
+            } finally {
+                in.close();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static String fileName() {
         return "sawt-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".wav";
     }

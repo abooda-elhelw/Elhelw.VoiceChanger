@@ -268,6 +268,27 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         stl.topMargin = dp(6);
         recBox.addView(statusLbl, stl);
 
+        LinearLayout cloneCard = new LinearLayout(this);
+        cloneCard.setOrientation(LinearLayout.VERTICAL);
+        cloneCard.setBackground(Ui.outline(Ui.SURFACE, dp(20), dp(1), Ui.BORDER));
+        cloneCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams cclp = new LinearLayout.LayoutParams(-1, -2);
+        cclp.topMargin = dp(20);
+        root.addView(cloneCard, cclp);
+
+        cloneCard.addView(Ui.text(this, "عينة استنساخ صوت", 15, Ui.TEXT, true));
+        TextView cloneSub = Ui.text(this,
+                "سجّل 10–20 دقيقة نضيفة من المايك عشان ندرّب موديل صوتك", 12, Ui.FAINT, false);
+        LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(-1, -2);
+        cslp.topMargin = dp(5);
+        cloneCard.addView(cloneSub, cslp);
+        cloneCard.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, CloningActivity.class));
+            }
+        });
+        Ui.ripple(cloneCard);
+
         // results panel
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);

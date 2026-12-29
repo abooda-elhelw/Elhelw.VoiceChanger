@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">غيّر صوتك</string>
     <string name="settings">الإعدادات</string>
+    <string name="cloning">عينة استنساخ</string>
 </resources>
