@@ -80,6 +80,10 @@ public final class AudioImport {
     }
 
     public static Result decode(Context c, Uri uri) throws Exception {
+        return decode(c, uri, MAX_SEC);
+    }
+
+    public static Result decode(Context c, Uri uri, int maxSec) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         ex.setDataSource(c, uri, null);
         int track = -1;
@@ -134,7 +138,7 @@ public final class AudioImport {
                 ByteBuffer buf = ByteBuffer.allocate(1 << 16);
                 while (true) {
                     if (System.currentTimeMillis() > deadline) break;
-                    if (sink.frames >= (long) OUT_SR * MAX_SEC) break;
+                    if (sink.frames >= (long) OUT_SR * Math.max(1, maxSec)) break;
                     buf.clear();
                     int sz = ex.readSampleData(buf, 0);
                     if (sz < 0) break;
@@ -158,7 +162,7 @@ public final class AudioImport {
             } else {
                 while (!outputDone) {
                     if (System.currentTimeMillis() > deadline) break;
-                    if (sink.frames >= (long) OUT_SR * MAX_SEC) break;
+                    if (sink.frames >= (long) OUT_SR * Math.max(1, maxSec)) break;
                     if (!inputDone) {
                         int inIdx = codec.dequeueInputBuffer(10000);
                         if (inIdx >= 0) {

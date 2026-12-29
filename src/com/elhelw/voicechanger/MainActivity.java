@@ -44,6 +44,9 @@ public class MainActivity extends Activity implements CaptureService.Sink {
 
     private static final int REQ_MIC = 7;
     private static final int REQ_PROJ = 9;
+    private static final int REQ_PICK = 31;
+    /** Imported files are capped so a long file can't blow the heap or hang the model. */
+    private static final int MAX_IMPORT_SEC = 180;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
@@ -85,6 +88,10 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     private TextView modelStatus;
     private ProgressBar modelBar;
     private boolean converting;
+    private boolean importing;
+    private String importName;
+    private TextView panelSrc;
+    private TextView importBtn;
 
     // ---------------- lifecycle ----------------
 
@@ -280,6 +287,24 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         stl.topMargin = dp(6);
         recBox.addView(statusLbl, stl);
 
+        importBtn = pill("ارفع ملف صوتي من الموبايل", Ui.SURFACE2, Ui.TEXT, dp(1), Ui.BORDER, 15);
+        LinearLayout.LayoutParams iblp = new LinearLayout.LayoutParams(-1, dp(54));
+        iblp.topMargin = dp(18);
+        importBtn.setLayoutParams(iblp);
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                pickAudio();
+            }
+        });
+        recBox.addView(importBtn);
+
+        TextView importHint = Ui.text(this,
+                "WAV / MP3 / M4A / OGG — ملف موجود بدل المايك، ونفس التغييرات والحفظ", 12, Ui.FAINT, false);
+        importHint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ihlp = new LinearLayout.LayoutParams(-1, -2);
+        ihlp.topMargin = dp(8);
+        recBox.addView(importHint, ihlp);
+
         LinearLayout cloneCard = new LinearLayout(this);
         cloneCard.setOrientation(LinearLayout.VERTICAL);
         cloneCard.setBackground(Ui.outline(Ui.SURFACE, dp(20), dp(1), Ui.BORDER));
@@ -310,6 +335,11 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         plp.topMargin = dp(24);
         panel.setVisibility(View.GONE);
         root.addView(panel, plp);
+
+        panelSrc = Ui.text(this, "", 12, Ui.DIM, false);
+        LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(-1, -2);
+        pslp.bottomMargin = dp(10);
+        panel.addView(panelSrc, pslp);
 
         wave = new WaveformView(this);
         panel.addView(wave, new LinearLayout.LayoutParams(-1, dp(72)));
@@ -634,6 +664,10 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     }
 
     private void onRecord() {
+        if (importing) {
+            toast("بستورد الملف… استنى ثانية");
+            return;
+        }
         if (isRecording()) {
             stopRecording();
             return;
@@ -676,6 +710,8 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         panel.setVisibility(View.GONE);
         preview = null;
         pcm = null;
+        importName = null;
+        if (panelSrc != null) panelSrc.setText("");
         lastSaved = null;
         shareBtn.setEnabled(false);
         shareBtn.setTextColor(Ui.DIM);
@@ -738,6 +774,17 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_PICK) {
+            importing = false;
+            if (importBtn != null) importBtn.setEnabled(true);
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                importFile(data.getData());
+            } else if (pcm == null) {
+                timeLbl.setText("0:00");
+                statusLbl.setText("دوس الزرار وابدأ الكلام");
+            }
+            return;
+        }
         if (req != REQ_PROJ) return;
         if (res != RESULT_OK || data == null) {
             toast("لازم توافق على تسجيل الشاشة عشان نسجل صوت الجهاز");
@@ -793,7 +840,11 @@ public class MainActivity extends Activity implements CaptureService.Sink {
             return;
         }
         pcm = data;
+        importName = null;
         panel.setVisibility(View.VISIBLE);
+        panelSrc.setText("المصدر: "
+                + (source == Prefs.SRC_MIC ? "تسجيل من المايك" : "تسجيل من صوت الجهاز")
+                + "  •  " + fmt(pcm.length / Dsp.SR));
         wave.setData(pcm);
         wave.setProgress(0f);
         timeLbl.setText(fmt(pcm.length / Dsp.SR));
@@ -1003,7 +1054,7 @@ public class MainActivity extends Activity implements CaptureService.Sink {
 
     private void convertWithModel() {
         if (pcm == null) {
-            toast("سجل حاجة الأول");
+            toast("ارفع ملف أو سجّل الأول");
             return;
         }
         if (converting) return;
@@ -1011,6 +1062,24 @@ public class MainActivity extends Activity implements CaptureService.Sink {
             refreshModelCard();
             return;
         }
+        final int secs = pcm.length / Dsp.SR;
+        if (secs > 20) {
+            final int est = Math.max(20, secs / 2);
+            confirm("تحويل بالموديل",
+                    "المقطع طوله " + fmt(secs) + ". التحويل على الموبايل بياخد تقريبًا "
+                            + fmt(est) + " وممكن الموبايل يسخن شوية. نكمل؟",
+                    "نكمل", new Runnable() {
+                        public void run() {
+                            doConvert();
+                        }
+                    });
+            return;
+        }
+        doConvert();
+    }
+
+    private void doConvert() {
+        if (pcm == null || converting) return;
         stopPlayer();
         converting = true;
         modelBtn.setEnabled(false);
@@ -1113,6 +1182,111 @@ public class MainActivity extends Activity implements CaptureService.Sink {
                 toast(msg);
             }
         });
+    }
+
+    // ---------------- imported audio file ----------------
+
+    private void pickAudio() {
+        if (importing) return;
+        if (isRecording()) {
+            toast("فيه تسجيل شغال — وقّفه الأول");
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("audio/*");
+            startActivityForResult(i, REQ_PICK);
+        } catch (Throwable t) {
+            toast("مفيش تطبيق لاختيار الملفات");
+        }
+    }
+
+    private String nameOf(Uri uri) {
+        String n = null;
+        try {
+            android.database.Cursor c = getContentResolver().query(uri, null, null, null, null);
+            if (c != null) {
+                try {
+                    int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                    if (c.moveToFirst() && idx >= 0) n = c.getString(idx);
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (n == null || n.length() == 0) {
+            String p = uri.getLastPathSegment();
+            n = (p == null || p.length() == 0) ? "ملف صوتي" : p;
+        }
+        return n;
+    }
+
+    private void importFile(final Uri uri) {
+        importing = true;
+        stopPlayer();
+        panel.setVisibility(View.GONE);
+        pcm = null;
+        preview = null;
+        lastSaved = null;
+        importName = null;
+        shareBtn.setEnabled(false);
+        shareBtn.setTextColor(Ui.DIM);
+        importBtn.setEnabled(false);
+        timeLbl.setText("…");
+        statusLbl.setText("بستورد الملف…");
+        final String nm = nameOf(uri);
+        ex.execute(new Runnable() {
+            public void run() {
+                try {
+                    final AudioFile.Result r = AudioFile.load(MainActivity.this, uri, nm, MAX_IMPORT_SEC);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            onImported(r);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            importing = false;
+                            importBtn.setEnabled(true);
+                            timeLbl.setText("0:00");
+                            String m = t.getMessage() == null ? "الاستيراد فشل" : t.getMessage();
+                            statusLbl.setText("الاستيراد فشل: " + m);
+                            toast("الاستيراد فشل: " + m);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void onImported(AudioFile.Result r) {
+        importing = false;
+        importBtn.setEnabled(true);
+        if (r == null || r.pcm == null || r.pcm.length < Dsp.SR / 2) {
+            timeLbl.setText("0:00");
+            statusLbl.setText("الملف قصير أوي أو مش مقروء");
+            return;
+        }
+        importName = r.name;
+        pcm = r.pcm;
+        preview = null;
+        lastSaved = null;
+        shareBtn.setEnabled(false);
+        shareBtn.setTextColor(Ui.DIM);
+        panel.setVisibility(View.VISIBLE);
+        panelSrc.setText("المصدر: " + r.name + "  •  " + fmt(r.seconds)
+                + (r.truncated ? "  •  خدت أول " + fmt(MAX_IMPORT_SEC) + " بس" : ""));
+        wave.setData(pcm);
+        wave.setProgress(0f);
+        timeLbl.setText(fmt(r.seconds));
+        statusLbl.setText(r.truncated
+                ? "الملف أطول من " + fmt(MAX_IMPORT_SEC) + " — خدت الأول بس"
+                : "الملف جاهز — اختار صوت من اللي تحت");
+        buzz(15);
+        selectPreset(Prefs.effect(this));
     }
 
     private void share(Uri uri) {
