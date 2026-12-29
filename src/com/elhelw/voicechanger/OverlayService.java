@@ -420,6 +420,36 @@ public class OverlayService extends Service {
             }
         });
 
+        TextView sampleBtn = Ui.text(this, "عينة استنساخ (في الخلفية)", 12, Ui.TEXT, true);
+        sampleBtn.setGravity(Gravity.CENTER);
+        sampleBtn.setBackground(Ui.outline(Ui.SURFACE2, dp(12), dp(1), Ui.BORDER));
+        sampleBtn.setPadding(0, dp(11), 0, dp(11));
+        LinearLayout.LayoutParams smlp = new LinearLayout.LayoutParams(-1, -2);
+        smlp.topMargin = dp(8);
+        box.addView(sampleBtn, smlp);
+        sampleBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (SampleService.running) {
+                    hint.setText("فيه عينة بتتسجل بالفعل");
+                    return;
+                }
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    hint.setText("افتح التطبيق واسمح بالمايك الأول");
+                    return;
+                }
+                Intent i = new Intent(OverlayService.this, SampleService.class)
+                        .setAction(SampleService.ACTION_START)
+                        .putExtra(SampleService.EXTRA_MAX, 1800);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+                else startService(i);
+                closePanel();
+                android.widget.Toast.makeText(OverlayService.this,
+                        "بدأت عينة استنساخ — هتسجل في الخلفية وتتحفظ لوحدها",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+
         hint = Ui.text(this, "دوس على الزرار الأحمر واسجل", 11, Ui.FAINT, false);
         hint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);

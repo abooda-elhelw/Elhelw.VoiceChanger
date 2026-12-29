@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 public class CloningActivity extends Activity implements SampleService.Sink {
 
     private static final int REQ_MIC = 21;
+    private static final int REQ_PICK_AUDIO = 22;
     private static final int LONG_TARGET = 600;
     private static final int LONG_MAX = 1200;
     private static final int LONG_CAP = 1800;
@@ -206,6 +207,21 @@ public class CloningActivity extends Activity implements SampleService.Sink {
         tl.topMargin = dp(14);
         recBox.addView(timer, tl);
 
+        TextView importBtn = pill("ارفع ملف صوتي موجود", Ui.SURFACE2, Ui.TEXT, dp(1), Ui.BORDER, 13);
+        LinearLayout.LayoutParams iblp = new LinearLayout.LayoutParams(dp(230), dp(46));
+        iblp.topMargin = dp(14);
+        importBtn.setLayoutParams(iblp);
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (SampleService.running) {
+                    toast("فيه تسجيل شغال — وقّفه الأول");
+                    return;
+                }
+                pickAudio();
+            }
+        });
+        recBox.addView(importBtn);
+
         status = Ui.text(this, "دوس على الزرار وابدأ اتكلم", 13, Ui.DIM, false);
         status.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(-1, -2);
@@ -362,6 +378,80 @@ public class CloningActivity extends Activity implements SampleService.Sink {
         startTicker();
     }
 
+    private void pickAudio() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("audio/*");
+            startActivityForResult(i, REQ_PICK_AUDIO);
+        } catch (Throwable t) {
+            toast("مفيش تطبيق لاختيار الملفات");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_PICK_AUDIO) return;
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        final android.net.Uri uri = data.getData();
+        status.setText("بستورد الملف…");
+        rec.setEnabled(false);
+        ex.execute(new Runnable() {
+            public void run() {
+                try {
+                    final AudioImport.Result r = AudioImport.decode(CloningActivity.this, uri);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            rec.setEnabled(true);
+                            showResult(r.file, r.seconds, r.clips);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            rec.setEnabled(true);
+                            status.setText("الاستيراد فشل: " + t.getMessage());
+                            toast("الاستيراد فشل");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void showResult(File file, int secs, int clips) {
+        int minSec = quick() ? 8 : 10;
+        if (file == null || !file.exists() || secs < minSec) {
+            status.setText("الملف قصير أوي — لازم " + (quick() ? "٨ ثواني" : "١٠ ثواني") + " على الأقل");
+            timer.setText("0:00");
+            return;
+        }
+        done = file;
+        doneSec = secs;
+        doneClips = clips;
+        status.setText("العينة جاهزة — راجعها وبعدين احفظها");
+        timer.setText(fmt(secs));
+        resultCard.setVisibility(View.VISIBLE);
+        long mb = Math.max(1, file.length() / (1024 * 1024));
+        String verdict;
+        if (quick()) {
+            verdict = secs < 15
+                    ? "العينة قصيرة للاستنساخ السريع — ٢٠-٣٠ ثانية أفضل."
+                    : "عينة سريعة: تنفع للاستنساخ اللحظي (zero-shot)، مش للتدريب الكامل.";
+        } else if (secs >= LONG_TARGET) {
+            verdict = "الطول كويس للتدريب.";
+        } else {
+            verdict = "المدة أقل من 10 دقايق — ينفع بس الجودة هتقل. الأفضل 10–20 دقيقة.";
+        }
+        String clipNote = clips > 0
+                ? "\nفي " + clips + " نقطة صوت قصّت (clipping) — لو كتير، الأفضل ملف أنضف."
+                : "\nمفيش قص في الصوت.";
+        resultInfo.setText("الملف: " + file.getName()
+                + "\nالمدة: " + fmt(secs) + "  •  الحجم: ~" + mb + " ميجا"
+                + "\n" + verdict + clipNote);
+    }
+
     private void stopSample() {
         startService(new Intent(this, SampleService.class).setAction(SampleService.ACTION_STOP));
         status.setText("بجهّز الملف…");
@@ -426,33 +516,7 @@ public class CloningActivity extends Activity implements SampleService.Sink {
         rec.setTime("");
         meter.set(0f, false);
         clipWarn.setVisibility(View.GONE);
-        int minSec = quick() ? 8 : 10;
-        if (file == null || !file.exists() || secs < minSec) {
-            status.setText("التسجيل قصير جدًا، جرّب تاني");
-            timer.setText("0:00");
-            return;
-        }
-        done = file;
-        doneSec = secs;
-        doneClips = clips;
-        status.setText("خلصت — راجع العينة وبعدين احفظها");
-        timer.setText(fmt(secs));
-        resultCard.setVisibility(View.VISIBLE);
-        long mb = Math.max(1, file.length() / (1024 * 1024));
-        String verdict;
-        if (quick()) {
-            verdict = "عينة سريعة: تنفع للاستنساخ اللحظي (zero-shot)، مش للتدريب الكامل.";
-        } else if (secs >= LONG_TARGET) {
-            verdict = "الطول كويس للتدريب.";
-        } else {
-            verdict = "الطول أقل من 10 دقايق — ينفع بس الجودة هتقل. الأفضل تكمل لـ10–20 دقيقة.";
-        }
-        String clipNote = clips > 0
-                ? "\nفي " + clips + " نقطة صوت قصّت (clipping) — لو كتير، الأفضل تسجل تاني بصوت أوطى."
-                : "\nمفيش قص في الصوت.";
-        resultInfo.setText("الملف: " + file.getName()
-                + "\nالمدة: " + fmt(secs) + "  •  الحجم: ~" + mb + " ميجا"
-                + "\n" + verdict + clipNote);
+        showResult(file, secs, clips);
     }
 
     @Override

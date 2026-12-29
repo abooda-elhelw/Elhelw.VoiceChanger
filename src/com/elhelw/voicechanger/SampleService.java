@@ -225,12 +225,48 @@ public class SampleService extends Service {
         level = 0f;
         clipping = false;
         final Sink s = sink;
-        main.post(new Runnable() {
+        if (s != null) {
+            main.post(new Runnable() {
+                public void run() {
+                    s.onDone(file, secs, clipCount);
+                    shut();
+                }
+            });
+            return;
+        }
+        // started from the floating window: nobody is watching, so save it ourselves
+        new Thread(new Runnable() {
             public void run() {
-                if (s != null) s.onDone(file, secs, clipCount);
-                shut();
+                final Saver.Result r = Saver.saveFile(SampleService.this, file, file.getName());
+                main.post(new Runnable() {
+                    public void run() {
+                        notifySaved(r.error == null
+                                ? "العينة اتحفظت في " + r.label + " (" + (secs / 60) + " دقيقة)"
+                                : "العينة اتسجلت بس الحفظ فشل");
+                        shut();
+                    }
+                });
             }
-        });
+        }, "sample-save").start();
+    }
+
+    private void notifySaved(String text) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            Intent open = new Intent(this, CloningActivity.class);
+            PendingIntent po = PendingIntent.getActivity(this, 7, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, CHANNEL)
+                    : new Notification.Builder(this);
+            b.setContentTitle("عينة الاستنساخ جاهزة")
+                    .setContentText(text)
+                    .setSmallIcon(R.drawable.ic_stat_mic)
+                    .setAutoCancel(true)
+                    .setContentIntent(po);
+            nm.notify(44, b.build());
+        } catch (Throwable ignored) {
+        }
     }
 
     private void fail(final String message) {
