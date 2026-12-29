@@ -3,6 +3,7 @@ package com.elhelw.voicechanger.engine
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import com.elhelw.voicechanger.Progress
+import micmask.core.FaissIvfIndex
 import micmask.core.Resampler
 import micmask.core.RvcFilePipeline
 import java.io.File
@@ -15,11 +16,15 @@ class RvcEngine {
     private var rmvpe: OrtSession? = null
     private var synth: OrtSession? = null
     private var pipe: RvcFilePipeline? = null
+    private var indexRate = 0f
 
     var modelName: String = ""
         private set
 
-    fun load(hubertPath: String, rmvpePath: String, modelPath: String, threads: Int): String {
+    fun load(hubertPath: String, rmvpePath: String, modelPath: String, threads: Int): String =
+        load(hubertPath, rmvpePath, modelPath, "", threads)
+
+    fun load(hubertPath: String, rmvpePath: String, modelPath: String, indexPath: String?, threads: Int): String {
         release()
         for (p in arrayOf(hubertPath, rmvpePath, modelPath)) {
             if (!File(p).isFile) return "ملف ناقص: " + File(p).name
@@ -32,11 +37,21 @@ class RvcEngine {
             val h = e.createSession(hubertPath, o)
             val r = e.createSession(rmvpePath, o)
             val s = e.createSession(modelPath, o)
+            var idx: FaissIvfIndex? = null
+            if (indexPath != null && indexPath.isNotEmpty()) {
+                val f = File(indexPath)
+                if (f.isFile) idx = try {
+                    FaissIvfIndex.load(f, null)
+                } catch (t: Throwable) {
+                    null
+                }
+            }
+            indexRate = if (idx != null) 0.6f else 0f
             env = e
             hubert = h
             rmvpe = r
             synth = s
-            pipe = RvcFilePipeline(e, h, r, s, null)
+            pipe = RvcFilePipeline(e, h, r, s, idx)
             modelName = File(modelPath).name
             "ok"
         } catch (t: Throwable) {
@@ -53,7 +68,7 @@ class RvcEngine {
     /** x16 must be 16 kHz mono. Returns 48 kHz mono. */
     fun convert(x16: FloatArray, pitch: Float, protect: Float, cb: Progress?): FloatArray {
         val p = pipe ?: throw IllegalStateException("مفيش موديل محمّل")
-        return p.convert(x16, RvcFilePipeline.Params(pitch, 0f, protect)) { stage, pr ->
+        return p.convert(x16, RvcFilePipeline.Params(pitch, indexRate, protect)) { stage, pr ->
             cb?.on(stage, pr)
         }
     }
@@ -75,5 +90,6 @@ class RvcEngine {
         rmvpe = null
         synth = null
         pipe = null
+        indexRate = 0f
     }
 }

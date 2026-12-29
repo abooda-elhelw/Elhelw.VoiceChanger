@@ -998,12 +998,14 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         final String rmv = ModelStore.rmvpe(this).getAbsolutePath();
         File mf = ModelStore.selectedFile(this);
         final String model = mf == null ? "" : mf.getAbsolutePath();
+        File idxf = ModelStore.indexFor(this, mf);
+        final String index = idxf == null ? "" : idxf.getAbsolutePath();
         final int threads = Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
         ex.execute(new Runnable() {
             public void run() {
                 final RvcEngine eng = new RvcEngine();
                 try {
-                    String err = eng.load(hub, rmv, model, threads);
+                    String err = eng.load(hub, rmv, model, index, threads);
                     if (!"ok".equals(err)) {
                         finishModel(err);
                         return;
