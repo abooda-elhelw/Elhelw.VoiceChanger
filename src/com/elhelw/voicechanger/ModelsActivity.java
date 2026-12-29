@@ -36,6 +36,10 @@ public class ModelsActivity extends Activity {
     private TextView basicsProgress;
     private LinearLayout listBox;
     private LinearLayout remoteBox;
+    private ScrollView scroll;
+    private TextView selName;
+    private TextView selState;
+    private View selectedRow;
     private TextView remoteStatus;
     private ProgressBar remoteBar;
     private boolean busy;
@@ -96,6 +100,7 @@ public class ModelsActivity extends Activity {
 
     private View build() {
         ScrollView sv = new ScrollView(this);
+        scroll = sv;
         sv.setBackgroundColor(Ui.BG);
         sv.setFillViewport(true);
 
@@ -129,6 +134,19 @@ public class ModelsActivity extends Activity {
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
         slp.topMargin = dp(12);
         root.addView(sub, slp);
+
+        // ---- current selection
+        LinearLayout sel = card();
+        sel.addView(Ui.text(this, "الموديل المختار", 12, Ui.DIM, true));
+        selName = Ui.text(this, "", 16, Ui.TEXT, true);
+        LinearLayout.LayoutParams snlp = new LinearLayout.LayoutParams(-1, -2);
+        snlp.topMargin = dp(6);
+        sel.addView(selName, snlp);
+        selState = Ui.text(this, "", 12, Ui.FAINT, false);
+        LinearLayout.LayoutParams sslp = new LinearLayout.LayoutParams(-1, -2);
+        sslp.topMargin = dp(4);
+        sel.addView(selState, sslp);
+        root.addView(sel);
 
         // ---- basics
         LinearLayout basics = card();
@@ -259,8 +277,45 @@ public class ModelsActivity extends Activity {
                 : "مش موجودة — لازم تنزّلهم مرة واحدة (٢٢١ ميجا).");
         basicsStatus.setTextColor(ready ? Ui.LIME : Ui.DIM);
         basicsBtn.setVisibility(ready || busy ? View.GONE : View.VISIBLE);
+        selectedRow = null;
         refreshLocal();
         refreshRemote();
+        refreshSelection();
+        if (selectedRow != null && scroll != null) {
+            final View row = selectedRow;
+            scroll.post(new Runnable() {
+                public void run() {
+                    try {
+                        scroll.smoothScrollTo(0, Math.max(0, row.getTop() - dp(90)));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+    }
+
+    private void refreshSelection() {
+        if (selName == null) return;
+        int state = ModelStore.selectionState(this);
+        File sel = ModelStore.selectedFile(this);
+        if (state == ModelStore.SEL_BAD) {
+            selName.setText("اختيار غير صالح");
+            selName.setTextColor(Ui.RED);
+            selState.setText("الملف المختار مش موجود أو إنه ملف أساسيات — اختار صوت من القائمة تحت.");
+            selState.setTextColor(Ui.RED);
+        } else if (sel == null) {
+            selName.setText("مفيش موديل مختار");
+            selName.setTextColor(Ui.DIM);
+            selState.setText("نزّل صوت من المستودع أو استورد ملف .onnx، وبعدين دوس «اختيار».");
+            selState.setTextColor(Ui.FAINT);
+        } else {
+            selName.setText(sel.getName());
+            selName.setTextColor(Ui.LIME);
+            selState.setText(ModelStore.basicsReady(this)
+                    ? "جاهز للتحويل ✓"
+                    : "الموديل متسجل بس الأساسيات (HuBERT + RMVPE) لسه مش متوفرة.");
+            selState.setTextColor(ModelStore.basicsReady(this) ? Ui.LIME : 0xFFFFC24B);
+        }
     }
 
     private void refreshLocal() {
@@ -298,6 +353,21 @@ public class ModelsActivity extends Activity {
             LinearLayout.LayoutParams szlp = new LinearLayout.LayoutParams(-1, -2);
             szlp.topMargin = dp(2);
             texts.addView(sz, szlp);
+
+            TextView pick = Ui.text(this, on ? "مختار ✓" : "اختيار", 12,
+                    on ? Ui.ON_LIME : Ui.TEXT, true);
+            pick.setGravity(Gravity.CENTER);
+            pick.setBackground(Ui.fill(on ? Ui.LIME : Ui.SURFACE, dp(11)));
+            pick.setPadding(dp(14), dp(9), dp(14), dp(9));
+            pick.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    ModelStore.setSelected(ModelsActivity.this, f.getAbsolutePath());
+                    refresh();
+                    toast("الموديل المختار: " + f.getName());
+                }
+            });
+            row.addView(pick);
+            if (on) selectedRow = row;
 
             TextView del = Ui.text(this, "حذف", 12, Ui.RED, true);
             del.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -360,10 +430,10 @@ public class ModelsActivity extends Activity {
             mlp.topMargin = dp(2);
             texts.addView(meta, mlp);
 
-            TextView action = Ui.text(this, have ? (on ? "مختار ✓" : "اختار") : "نزّل",
-                    12, have ? Ui.LIME : Ui.ON_LIME, true);
+            TextView action = Ui.text(this, have ? (on ? "مختار ✓" : "اختيار") : "نزّل",
+                    12, have ? (on ? Ui.ON_LIME : Ui.TEXT) : Ui.ON_LIME, true);
             action.setGravity(Gravity.CENTER);
-            action.setBackground(Ui.fill(have ? Ui.SURFACE : Ui.LIME, dp(11)));
+            action.setBackground(Ui.fill(have ? (on ? Ui.LIME : Ui.SURFACE) : Ui.LIME, dp(11)));
             action.setPadding(dp(14), dp(9), dp(14), dp(9));
             action.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
@@ -378,6 +448,7 @@ public class ModelsActivity extends Activity {
             });
             row.addView(action);
             remoteBox.addView(row);
+            if (on) selectedRow = row;
         }
     }
 

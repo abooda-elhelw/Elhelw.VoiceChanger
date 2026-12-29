@@ -287,6 +287,19 @@ public final class ModelStore {
         Prefs.sp(c).edit().putString("model", path == null ? "" : path).apply();
     }
 
+    public static final int SEL_NONE = 0;
+    public static final int SEL_OK = 1;
+    public static final int SEL_BAD = 2;
+
+    public static int selectionState(Context c) {
+        String p = selected(c);
+        if (p == null || p.length() == 0) return SEL_NONE;
+        File f = new File(p);
+        if (!f.isFile()) return SEL_BAD;
+        if (isBaseFile(c, f)) return SEL_BAD;
+        return SEL_OK;
+    }
+
     public static File selectedFile(Context c) {
         String p = selected(c);
         if (p == null || p.length() == 0) return null;

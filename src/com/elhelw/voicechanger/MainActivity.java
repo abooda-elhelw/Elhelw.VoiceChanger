@@ -81,6 +81,7 @@ public class MainActivity extends Activity implements CaptureService.Sink {
     private LinearLayout modelBox;
     private TextView modelName;
     private TextView modelBtn;
+    private TextView modelPick;
     private TextView modelStatus;
     private ProgressBar modelBar;
     private boolean converting;
@@ -427,20 +428,38 @@ public class MainActivity extends Activity implements CaptureService.Sink {
         mslp2.topMargin = dp(6);
         modelBox.addView(modelStatus, mslp2);
 
+        LinearLayout mrow = new LinearLayout(this);
+        mrow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(-1, -2);
+        mrlp.topMargin = dp(10);
+        modelBox.addView(mrow, mrlp);
+
         modelBtn = pill("حوّل بالموديل", Ui.PURPLE, 0xFFFFFFFF, 0, 0, 14);
-        LinearLayout.LayoutParams mbtnlp = new LinearLayout.LayoutParams(-1, dp(50));
-        mbtnlp.topMargin = dp(10);
+        LinearLayout.LayoutParams mbtnlp = new LinearLayout.LayoutParams(0, dp(50));
+        mbtnlp.weight = 1.2f;
+        mbtnlp.leftMargin = dp(5);
         modelBtn.setLayoutParams(mbtnlp);
         modelBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 if (ModelStore.ready(MainActivity.this)) convertWithModel();
                 else {
                     startActivity(new Intent(MainActivity.this, ModelsActivity.class));
-                    toast("نزّل الأساسيات واستورد موديل الأول");
                 }
             }
         });
-        modelBox.addView(modelBtn);
+        mrow.addView(modelBtn);
+
+        modelPick = pill("تغيير الموديل", Ui.SURFACE, Ui.TEXT, dp(1), Ui.BORDER, 13);
+        LinearLayout.LayoutParams mpklp = new LinearLayout.LayoutParams(0, dp(50));
+        mpklp.weight = 1f;
+        mpklp.rightMargin = dp(5);
+        modelPick.setLayoutParams(mpklp);
+        modelPick.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, ModelsActivity.class));
+            }
+        });
+        mrow.addView(modelPick);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -959,21 +978,27 @@ public class MainActivity extends Activity implements CaptureService.Sink {
 
     private void refreshModelCard() {
         if (modelName == null || modelBtn == null) return;
+        int state = ModelStore.selectionState(this);
         boolean basics = ModelStore.basicsReady(this);
         File m = ModelStore.selectedFile(this);
-        if (!basics) {
-            modelName.setText("نزّل الأساسيات الأول (HuBERT + RMVPE)");
-            modelBtn.setText("افتح الموديلات");
-            modelName.setTextColor(Ui.DIM);
+        if (state == ModelStore.SEL_BAD) {
+            modelName.setText("الاختيار الحالي غير صالح (ملف ناقص أو ملف أساسيات) — اختار صوت من القائمة");
+            modelName.setTextColor(Ui.RED);
         } else if (m == null) {
-            modelName.setText("مفيش موديل مختار — استورد ملف .onnx");
-            modelBtn.setText("افتح الموديلات");
+            modelName.setText(basics
+                    ? "مفيش موديل مختار — اختار صوت من القائمة"
+                    : "مفيش موديل مختار — نزّل الأساسيات واختار صوت");
             modelName.setTextColor(Ui.DIM);
         } else {
-            modelName.setText("الموديل: " + m.getName());
-            modelBtn.setText(converting ? "بيحوّل…" : "حوّل بالموديل");
-            modelName.setTextColor(Ui.LIME);
+            modelName.setText("المختار: " + m.getName() + (basics ? "" : "  (ناقص الأساسيات)"));
+            modelName.setTextColor(basics ? Ui.LIME : 0xFFFFC24B);
         }
+        boolean ready = basics && m != null;
+        modelBtn.setEnabled(ready && !converting);
+        modelBtn.setText(converting ? "بيحوّل…" : "حوّل بالموديل");
+        modelBtn.setBackground(Ui.fill(ready ? Ui.PURPLE : 0xFF2A2438, dp(14)));
+        modelBtn.setTextColor(ready ? 0xFFFFFFFF : Ui.FAINT);
+        modelPick.setText(m == null ? "اختار موديل" : "تغيير الموديل");
     }
 
     private void convertWithModel() {
